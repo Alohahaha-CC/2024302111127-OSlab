@@ -1,0 +1,40 @@
+OSLAB1 sid=2024302111127 mod97=0xe
+[chk=2275]
+OSLAB2: traps, syscalls, interrupt-driven console
+DUMP-PAGETABLE begin
+L2 va=0x0 pa=0x84061000 perm=----
+L1 va=0x0 pa=0x83fb2000 perm=----
+LEAF va=0x0 pa=0x83fb3000 perm=r-xu
+LEAF va=0x1000 pa=0x84062000 perm=rw-u
+LEAF va=0x4000 pa=0x83fb1000 perm=rw-u
+L2 va=0x3fc0000000 pa=0x83fb4000 perm=----
+L1 va=0x3fffe00000 pa=0x84060000 perm=----
+LEAF va=0x3fffffe000 pa=0x8405d000 perm=rw--
+LEAF va=0x3ffffff000 pa=0x80003000 perm=r-x-
+DUMP-PAGETABLE end
+sh> hi
+hi: user program running, pid=2
+sh> badaccess
+usertrap(): unexpected scause 0xf pid=4
+            sepc=0xc stval=0x0
+TEST-3a PASS: wild write killed (status=-1)
+usertrap(): unexpected scause 0xd pid=5
+            sepc=0x48 stval=0x7000
+TEST-3b PASS: beyond-sbrk access killed (status=-1)
+sh> selftest3
+usertrap(): unexpected scause 0xf pid=7
+            sepc=0x12 stval=0x2fe0
+SELFTEST-3a PASS: guard access killed (status=-1)
+AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB
+SELFTEST-3b PASS (cross-page write=128/128)
+sh> alt
+AAAABBBBBAAAAAABBBBBBAAAAAABBBBBBAAAAAABBBBBBAAAAAABBBBBBAAAAAABBBBBBAAAAAABBBBB
+alt done
+sh> bench
+RESULT avg_fork_wait = 6742
+RESULT concurrent_children = 8
+PASS: bench
+sh> stride_test
+RESULT stride_ratio = 75:210
+PASS: stride
+sh> 

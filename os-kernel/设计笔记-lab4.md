@@ -11,15 +11,15 @@
 
 本轮把 lab2/lab3 的"假调度"（只在 wait / 控制台读取处主动让出，时钟中断不抢 CPU）升级为
 **真正的多任务抢占式调度**：标准 `sleep(chan, lk)` / `wakeup(chan)` 消除丢失唤醒、时钟中断驱动
-`yield()` 抢占、`scheduler()` 主循环按**步长调度（Stride）**选出就绪进程，并补齐 `pause/schedstat/ time_rdtime/setickets` 四个观测系统调用。
+`yield()` 抢占、`scheduler()` 主循环按**步长调度（Stride）**选出就绪进程，并补齐休眠调用 `pause` 和 `schedstat/time_rdtime/setickets` 观测配置接口。
 
 **最重要的两个取舍：**
 
 1. **调度策略选 Stride（步长）而非彩票/MLFQ**（由 `LAB4_POLICY_ID=7` 决定）。
    本学号要求"默认票数按进程名分配（hi=1/spin=2/sh=4）"，Stride 恰好把票数映射为
-   `stride = STRIDE_BIG / tickets`：票数越多 stride 越小、pass 增长越慢、被选中越频繁。
-   由于 pass 每次分配单调递增、确定性公平，天然满足 stride_test 的"有界公平"判据
-   （每个采样窗口两进程都获得 CPU），这是彩票调度（随机）和纯优先级（可能饥饿）都做不到的。
+   `stride = STRIDE_BIG / tickets`：票数越多，stride 越小，pass 增长越慢，被选中越频繁。
+   对持续就绪、正 stride 的纯计算进程，分配次数与票数近似成正比；课程测试还要求每个采样窗口双方都有进展。
+
 2. **消除丢失唤醒，靠的是"先 acquire(&p->lock) 再 release(lk)"的锁序**（不是靠增加标志位）。
    这是 lab4 最核心的一处：把"检查条件（在条件锁 lk 下）"与"置 SLEEPING（在进程锁 p->lock 下）"
    通过锁的交接串成同一个原子临界区。详见 §2.4 的交错序列推演。
@@ -64,8 +64,8 @@
   读 `q->pass`，用**交接模式**始终持有当前最优候选的锁：
   `if (p == 0 || q->pass < p->pass) { release(p); p = q; continue; }`——找到更小的就释放旧的、
   保留新的，扫描结束 `p` 已持锁，可直接改状态并 `swtch`。
-- `cpu_ticks / last_slice_ticks` 也由 `p->lock` 保护：`usertrap` 里自增时当前进程正在运行、
-  持不持锁都安全；`sys_schedstat` 查询时 `acquire(&p->lock)` 读取，释放锁后再 `copyout`。
+- `sys_schedstat` 在 `p->lock` 下读取 `cpu_ticks / last_slice_ticks`，释放锁后再 `copyout`。
+  当前 `usertrap` 自增未显式加进程锁，解释限定于单核执行；多核扩展需重新审查同步。
 
 ### 2.3 时间片与 `LAB2_TICK`、抢占点位置
 
@@ -142,8 +142,9 @@ void sleep(void *chan, struct spinlock *lk) {
 
 ### 3.3 阶段三：休眠与唤醒、pause / kill
 
-- `pause(n)` 基于全局 `ticks` + `tickslock`：记起始值，循环 `sleep(&ticks, &tickslock)` 直到
-  经过 n 个 tick（`clockintr` 里 `ticks++` + `wakeup(&ticks)` 驱动）。
+- `pause(n)` 基于全局 `ticks` + `tickslock`：当前源码计算 `end=(uint64)ticks+n`，循环
+  `sleep(&ticks, &tickslock)` 直到到达截止值（由 `clockintr` 的 `ticks++` 和 `wakeup(&ticks)` 驱动）。
+  尚未处理 ticks 回绕，且等待循环没有检查 killed，所以 kill 可能要等原定休眠到期才生效。
 - `kill(pid)` 惰性置位：只设 `killed` 并把 SLEEPING 目标改 RUNNABLE，目标回用户态前自查并 exit。
 
 ### 3.4 阶段四：观测接口 + Stride 策略
@@ -162,29 +163,31 @@ void sleep(void *chan, struct spinlock *lk) {
 
 **① swtch 只保存 14 个寄存器、不显式保存 PC，为什么仍能正确切回？完整保存 31 个可行吗，代价？**
 
-swtch 保存的是 **callee-saved** 的 `ra/sp/s0–s11`（14 个）。PC 不显式保存，因为"返回地址"已经
+swtch 保存 `ra/sp/s0–s11`（14 个），其中 s0–s11 和 sp 要按调用约定保持，ra 则用于恢复执行位置。
+PC 不显式保存，因为"返回地址"已经
 存在 `ra` 里：`swtch` 先把当前执行流的返回地址 `sd ra, 0(a0)` 存进旧 context，恢复时 `ld ra, 0(a1)`
 
-+ `ret` 就会跳回新执行流上次停下的位置——切回 A 时恢复的 `ra` 正是 A 上次调 `swtch` 之后的下一条指令。
-  **caller-saved**（`t0–t6/a0–a7/gp/tp`）不必保存：C 调用约定规定这些寄存器跨函数调用不保证保留，
-  编译器已自行处理（需要跨调用的值会提前压栈或重算），swtch 作为一次普通函数调用只需遵守 ABI。
+随后 `ret` 就会跳回新执行流上次停下的位置——切回 A 时恢复的 `ra` 正是 A 上次调 `swtch` 之后的下一条指令。
+`t0–t6/a0–a7` 是 caller-saved，编译器会安排跨调用仍需保留的值。`gp/tp` 是特殊用途寄存器，
+不能归为普通 caller-saved；当前内核的 tp 表示 hart 编号，用户态往返由跳板另行处理。
 
-完整保存 31 个寄存器**可行但冗余且更慢**：每次切换多存取 17 个寄存器；更关键的是破坏调用约定
-（保存了本不该由 callee 保留的 caller-saved 寄存器）。**trapframe 才需要保存全部 31 个**，因为
-特权级切换对用户态透明，用户进程不知道会被打断、无法自己保存；而内核态 context 切换发生在
-C 函数调用边界，遵守 ABI 存 14 个即可。
+保存更多寄存器本身不违反调用约定，但增加空间和读写开销；保存31个比14个多136字节，
+每次切换多17次保存和17次恢复。gp/tp还需遵守各自的特殊语义，不能机械恢复旧核的tp。
+trapframe需要完整保留31个用户通用寄存器，因为异步中断可能发生在任意用户指令处；
+内核context切换发生在C调用边界，可以利用ABI约定减少保存。
 
 **② 从进程 A 的用户态切到进程 B 的用户态，依次经过哪些栈？每个切换点由哪段代码完成？**
 
 ```
-A 用户栈 ──uservec(trampoline.S)──▶ A 内核栈 ──sched→swtch(swtch.S)──▶ 调度器栈(c->context)
+A 用户栈 ──uservec(trampoline.S)──▶ A 内核栈 ──sched→swtch(swtch.S)──▶ 调度器栈(bootstack)
         ──swtch(swtch.S)──▶ B 内核栈 ──userret(trampoline.S)──▶ B 用户栈
 ```
 
 - 用户态↔内核态：`trampoline.S` 的 `uservec/userret`（经 trampoline 同址映射页）。
 - 内核栈之间（A 内核栈 ↔ 调度器栈 ↔ B 内核栈）：`swtch.S` + `sched()`/`scheduler()`。
-- 调度器栈属于 `struct cpu`，不属于任何进程：A 在 `exit()` 时其内核栈随后会被 `freeproc` 回收，
-  若直接在 A 内核栈上把 A 换出，等 A 被回收后调度器就踩在已释放的栈上，故必须经独立调度器栈。
+- 调度器使用启动调用链的 `bootstack`，`struct cpu.context` 只保存其恢复点，不包含栈空间。
+  当前进程内核栈按槽位常驻，`freeproc` 不释放它，但槽位复用后会再次使用该栈；调度器不能依赖
+  已退出进程的栈，所以仍需独立的调度器栈。
 
 **③ sleep 先释放外部锁、再改状态，构造交错序列使进程永久阻塞。**
 
