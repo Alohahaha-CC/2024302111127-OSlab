@@ -57,17 +57,23 @@ usertrap(void)
     // 现场已存好, 打开中断让 UART/时钟能打断。
     intr_on();
 
-    syscall();// 查表找到 sys_write，把 "hi" 发到串口
+    syscall();
+  } else if (r_scause() == 15) {
+    if (LAB5_KILL_SEMANTICS == 0 && killed(p)) kexit(-1);
+    if (cow_alloc(p->pagetable, r_stval()) < 0) {
+      printf("COW fault rejected pid=%d stval=0x%lx\n",p->pid,r_stval());
+      setkilled(p);
+    }
   } else if ((which_dev = devintr()) != 0) {
     if (which_dev == 2) {
       // 时钟中断(从用户态进入): 统计 CPU tick, 满一个时间片则抢占。
       p->cpu_ticks++;
       p->last_slice_ticks++;
       if (p->last_slice_ticks >= LAB2_TICK)
-        yield();
+        yield();//强制让出 CPU, 由调度器选下一个进程运行。
     }
   } else {
-    // 其它异常(非法指令/越界): 打印关键寄存器后停机。
+    // 非法指令或越界访问：记录现场，结束当前进程，内核继续运行。
     printf("usertrap(): unexpected scause 0x%lx pid=%d\n", r_scause(),
            p->pid);
     printf("            sepc=0x%lx stval=0x%lx\n", r_sepc(), r_stval());
@@ -133,7 +139,7 @@ kerneltrap(void)
     panic("kerneltrap");
   }
 
-  // lab2 假调度: 时钟中断不 yield。
+  // 内核态只处理设备和时钟，不在这里抢占；时间片统计只算用户态中断。
   (void)which_dev;
 
   w_sepc(sepc);
@@ -147,7 +153,7 @@ clockintr(void)
   if (cpuid() == 0) {
     acquire(&tickslock);
     ticks++;
-    wakeup(&ticks);
+    wakeup(&ticks);//唤醒等待时间变化的进程，例如调用 pause 的进程。
     release(&tickslock);
   }
 

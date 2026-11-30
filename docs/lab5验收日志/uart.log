@@ -1,0 +1,33 @@
+OSLAB1 sid=2024302111127 mod97=0xe
+[chk=2275]
+OSLAB2: traps, syscalls, interrupt-driven console
+kref_selftest PASS: 1 -> 3 -> 2 -> 1 -> 0, free=32727
+DUMP-PAGETABLE begin
+L2 va=0x0 pa=0x8406b000 perm=----
+L1 va=0x0 pa=0x83fbc000 perm=----
+LEAF va=0x0 pa=0x83fbd000 perm=r-xu
+LEAF va=0x1000 pa=0x8406c000 perm=rw-u
+LEAF va=0x4000 pa=0x83fbb000 perm=rw-u
+L2 va=0x3fc0000000 pa=0x83fbe000 perm=----
+L1 va=0x3fffe00000 pa=0x8406a000 perm=----
+LEAF va=0x3fffffe000 pa=0x84067000 perm=rw--
+LEAF va=0x3ffffff000 pa=0x80004000 perm=r-x-
+DUMP-PAGETABLE end
+sh> hi
+hi: user program running, pid=2
+sh> badecall
+TEST-1 PASS: unknown syscalls all return -1
+sh> bufstorm
+abcdefghijklmnopqrstuvwxyz0123456789
+abcdefghijklmnopqrstuvwxyz0123456789
+abcdefghijklmnopqrstuvwxyz0123456789
+abcdefghijklmnopqrstuvwxyz0123456789
+abcdefghijklmnopqrstuvwxyz0123456789
+abcdefghijklmnopqrstuvwxyz0123456789
+abcdefghijklmnopqrstuvwxyz0123456789
+abcdefghijklmnopqrstuvwxyz0123456789
+BUFSTORM lines=4 bytes=14abcdefghijklmnopqrstuvwxyz0123456789
+8
+sh> exec abcdefghijklmnopqrstuvwxyz0123456789
+ failed
+sh> 

@@ -154,3 +154,10 @@ sys_kill(void)
   argint(0, &pid);
   return kkill(pid);
 }
+
+uint64 sys_pmc(void) {
+  int which; argint(0,&which);
+  if(which==0) return kcow_copy_count();
+  if(which==1) return kshared_count();
+  return -1;
+}

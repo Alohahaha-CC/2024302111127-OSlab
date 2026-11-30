@@ -37,141 +37,7 @@ extern char trampoline[]; // trampoline.S
 // 物理页分配器(位图 + 中点分配 + 配额)
 // ---------------------------------------------------------------------------
 
-static uint8 *freemap;      // 位图, 1=空闲
-static uint64 npages;       // 管理页总数
-static uint64 first_pa;     // 第一个可分配物理页地址(位图之后)
-static uint64 lo_free;      // 最低空闲页下标(维护)
-static uint64 hi_free;      // 最高空闲页下标(维护)
-static uint64 nfree;        // 当前空闲页数
-static struct spinlock kmem_lock;
-
-#define NONE  ((uint64)-1)
-#define BIT_INDEX(pa) (((uint64)(pa) - first_pa) >> PGSHIFT)
-#define BIT_TEST(i)   (freemap[(i) >> 3] & (1 << ((i) & 7)))
-#define BIT_SET(i)    (freemap[(i) >> 3] |= (1 << ((i) & 7)))
-#define BIT_CLR(i)    (freemap[(i) >> 3] &= ~(1 << ((i) & 7)))
-
-// 按 LAB3_ALLOC_ORDER 挑选一个空闲页下标; 无空闲返回 NONE。
-static uint64
-pick_free(void)
-{
-  uint64 i;
-
-#if LAB3_ALLOC_ORDER == 0
-  // 升序: 最低空闲位
-  return (lo_free != NONE) ? lo_free : NONE;
-#elif LAB3_ALLOC_ORDER == 1
-  // 降序: 最高空闲位
-  return (hi_free != NONE) ? hi_free : NONE;
-#else
-  // 中点(本学号 LAB3_ALLOC_ORDER==2): 空闲区间内最接近中点的空闲页
-  uint64 mid = (lo_free + hi_free) / 2;
-  uint64 range = hi_free - lo_free;
-  for (i = 0; i <= range; i++) {
-    if (mid >= lo_free + i && BIT_TEST(mid - i))
-      return mid - i;
-    if (mid + i <= hi_free && BIT_TEST(mid + i))
-      return mid + i;
-  }
-  return NONE;
-#endif
-}
-
-// 维护 lo_free/hi_free: 使它们精确指向最低/最高空闲位。
-static void
-fix_bounds(void)
-{
-  if (nfree == 0) {
-    lo_free = NONE;
-    hi_free = NONE;
-    return;
-  }
-  while (lo_free < npages && !BIT_TEST(lo_free))
-    lo_free++;
-  while (hi_free != NONE && !BIT_TEST(hi_free))
-    hi_free--;
-}
-
-// 回收分页表中所有"已无任何有效映射"的中间页表页(叶子不动, 根不动)。
-static void
-reclaim_empty(pagetable_t root);
-
-//1.把“哪些物理页空闲、哪些物理页已被占用”的记账工作，交给一个叫位图分配器（bitmap allocator）的模块来负责。
-void
-kinit(void)
-{
-  uint64 start = PGROUNDUP((uint64)end);
-  uint64 map_bytes = PGROUNDUP((PHYSTOP - start) / PGSIZE / 8);//w位图占一页
-
-  initlock(&kmem_lock, "kmem");
-
-  // 位图放在空闲区最前, 位图本身不参与分配。
-  freemap = (uint8 *)start;
-  first_pa = start + map_bytes;//真正可以分配的物理页的起始地址
-  npages = (PHYSTOP - first_pa) / PGSIZE;
-
-  memset(freemap, 0, map_bytes);
-  for (uint64 i = 0; i < npages; i++)
-    BIT_SET(i);
-
-  nfree = npages;
-  lo_free = 0;
-  hi_free = npages - 1;
-}
-
-// 分配一页(4KB 对齐、已清零); 空闲页数 ≤ LAB3_MEMCAP_DELTA 或耗尽返回 0。
-void *
-kalloc(void)
-{
-  uint64 idx;
-
-  acquire(&kmem_lock);
-  if (nfree <= LAB3_MEMCAP_DELTA) {
-    release(&kmem_lock);
-    return 0;
-  }//空闲页<=7时直接失败
-  idx = pick_free();
-  if (idx == NONE) {
-    release(&kmem_lock);
-    return 0;
-  }
-  BIT_CLR(idx);
-  nfree--;
-  if (idx == lo_free || idx == hi_free)
-    fix_bounds();
-  release(&kmem_lock);
-
-  void *pa = (void *)(first_pa + idx * PGSIZE);
-  memset(pa, 0, PGSIZE); // 清零: 数据安全隔离(空页表/空页/程序 bss 依赖)
-  return pa;
-}
-
-// 释放一页: 先填垃圾数据(排查悬挂指针), 再置回空闲。
-void
-kfree(void *pa)
-{
-  if (((uint64)pa % PGSIZE) != 0 || (uint64)pa < first_pa ||
-      (uint64)pa >= PHYSTOP)
-    panic("kfree");
-
-  memset(pa, 1, PGSIZE); // junk: 释放后若仍被解引用将读到 0x01
-
-  acquire(&kmem_lock);
-  uint64 idx = BIT_INDEX(pa);
-  if (BIT_TEST(idx))
-    panic("kfree: double free");
-  BIT_SET(idx);
-  nfree++;
-  if (lo_free == NONE || idx < lo_free)
-    lo_free = idx;
-  if (hi_free == NONE || idx > hi_free)
-    hi_free = idx;
-  release(&kmem_lock);
-}
-
-// ---------------------------------------------------------------------------
-// 内核页表
-// ---------------------------------------------------------------------------
+static void reclaim_empty(pagetable_t root);
 
 void
 kvmmap(pagetable_t kpgtbl, uint64 va, uint64 pa, uint64 sz, int perm)
@@ -435,14 +301,13 @@ uvmfree(pagetable_t pagetable, uint64 sz)
   freewalk(pagetable);
 }
 
+//把父进程的用户内存复制到孩子的地址空间。
 int
 uvmcopy(pagetable_t old, pagetable_t new, uint64 sz)
 {
   pte_t *pte;
   uint64 pa, i;
   uint flags;
-  char *mem;
-
   for (i = 0; i < sz; i += PGSIZE) {
     // guard page 等未映射空洞: 跳过(子进程同样保持该空洞)。
     if ((pte = walk(old, i, 0)) == 0)
@@ -451,17 +316,16 @@ uvmcopy(pagetable_t old, pagetable_t new, uint64 sz)
       continue;
     pa = PTE2PA(*pte);
     flags = PTE_FLAGS(*pte);
-    if ((mem = kalloc()) == 0)
-      goto err;
-    memmove(mem, (char *)pa, PGSIZE);
-    if (mappages(new, i, PGSIZE, (uint64)mem, flags) != 0) {
-      kfree(mem);
-      goto err;
-    }
+    if (flags & PTE_W) flags = (flags & ~PTE_W) | PTE_COW;
+    if (mappages(new, i, PGSIZE, pa, flags) != 0) goto err;
+    kref_inc(pa);
+    *pte = PA2PTE(pa) | flags;
   }
+  sfence_vma();
   return 0;
 
 err:
+  sfence_vma();
   uvmunmap(new, 0, i / PGSIZE, 1);
   return -1;
 }
@@ -497,8 +361,10 @@ copyout(pagetable_t pagetable, uint64 psz, uint64 dstva, char *src, uint64 len)
     if (pa0 == 0)
       return -1;
     pte = walk(pagetable, va0, 0);
-    if ((*pte & PTE_W) == 0)
-      return -1; // 禁止写入只读(代码)页
+    if ((*pte & PTE_W) == 0) {
+      if (cow_alloc(pagetable, va0) < 0) return -1;
+      pa0 = walkaddr(pagetable, va0);
+    }
     n = PGSIZE - (dstva - va0);
     if (n > len)
       n = len;
@@ -614,4 +480,47 @@ dump_pagetable(pagetable_t pagetable)
   printf("DUMP-PAGETABLE begin\n");
   dump_level(pagetable, 2, 0);
   printf("DUMP-PAGETABLE end\n");
+}
+
+// Serializes the refcount observation and separation across CPUs.
+// Static zero initialization is valid for an unlocked spinlock.
+static struct spinlock cow_lock;
+int cow_alloc(pagetable_t pt, uint64 va) {
+  if (va >= MAXVA) return -1;
+  acquire(&cow_lock);
+  pte_t *pte=walk(pt, PGROUNDDOWN(va), 0);
+  if (!pte || !(*pte & PTE_V) || !(*pte & PTE_U)) goto badcow;
+  if (*pte & PTE_W) { release(&cow_lock); return 0; }
+  if (!(*pte & PTE_COW)) goto badcow;
+  uint64 pa=PTE2PA(*pte);
+  uint64 flags=(PTE_FLAGS(*pte) & ~(PTE_COW | PTE_RSW1)) | PTE_W;
+  if (kref_get(pa)==1) *pte=PA2PTE(pa)|flags;
+  else {
+    char *mem=kalloc();
+    if (!mem) goto badcow;
+    memmove(mem,(void *)pa,PGSIZE);
+    *pte=PA2PTE(mem)|flags;
+    kcow_record();
+    kfree((void *)pa);
+    struct proc *p=myproc();
+    if (p && ++p->cow_copies == LAB5_COW_BUDGET)
+      printf("[cow] pid=%d reached LAB5_COW_BUDGET=%d, downgrade: continue copying\n",p->pid,LAB5_COW_BUDGET);
+  }
+  sfence_vma(); release(&cow_lock); return 0;
+badcow:
+  release(&cow_lock); return -1;
+}
+
+int uvm_check_range(pagetable_t pt, uint64 va, uint64 len, int perm) {
+  if (va >= MAXVA || len > MAXVA-va) return -1;
+  for (uint64 n=0; n<len;) {
+    pte_t *pte=walk(pt,va,0);
+    if (!pte || !(*pte&PTE_V) || !(*pte&PTE_U)) return -1;
+    if ((perm&PTE_W) && !(*pte&PTE_W) && cow_alloc(pt,va)<0) return -1;
+    if ((*pte & perm) != (uint64)perm) return -1;
+    uint64 step=PGSIZE-(va%PGSIZE);
+    if(step>len-n) step=len-n;
+    n+=step; va+=step;
+  }
+  return 0;
 }

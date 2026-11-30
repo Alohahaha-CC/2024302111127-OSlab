@@ -14,7 +14,7 @@ int             consolewrite(int user_src, uint64 src, int n);
 void            uartintr(void);
 
 // exec.c
-int             kexec(char *path);
+int             kexec(char *path, char **argv);
 
 // kalloc/vm.c
 void*           kalloc(void);
@@ -112,3 +112,13 @@ void            panic(char *) __attribute__((noreturn));
 
 // number of elements in fixed-size array
 #define NELEM(x) (sizeof(x) / sizeof((x)[0]))
+
+int cow_alloc(pagetable_t, uint64);
+int uvm_check_range(pagetable_t, uint64, uint64, int);
+void kref_inc(uint64);
+int kref_get(uint64);
+uint64 kshared_count(void);
+uint64 kfree_count(void);
+uint64 kcow_copy_count(void);
+void kcow_record(void);
+void kref_selftest(void);

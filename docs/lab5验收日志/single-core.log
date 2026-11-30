@@ -1,0 +1,63 @@
+OSLAB1 sid=2024302111127 mod97=0xe
+[chk=2275]
+OSLAB2: traps, syscalls, interrupt-driven console
+kref_selftest PASS: 1 -> 3 -> 2 -> 1 -> 0, free=32727
+DUMP-PAGETABLE begin
+L2 va=0x0 pa=0x8406b000 perm=----
+L1 va=0x0 pa=0x83fbc000 perm=----
+LEAF va=0x0 pa=0x83fbd000 perm=r-xu
+LEAF va=0x1000 pa=0x8406c000 perm=rw-u
+LEAF va=0x4000 pa=0x83fbb000 perm=rw-u
+L2 va=0x3fc0000000 pa=0x83fbe000 perm=----
+L1 va=0x3fffe00000 pa=0x8406a000 perm=----
+LEAF va=0x3fffffe000 pa=0x84067000 perm=rw--
+LEAF va=0x3ffffff000 pa=0x80004000 perm=r-x-
+DUMP-PAGETABLE end
+sh> hi
+hi: user program running, pid=2
+sh> echo hi
+hi
+
+T5-3 PASS: argc=2 argv[0]=echo aligned
+sh> zerocopy
+hi: user program running, pid=5
+T5-1 copies: 0 -> 1 (delta 1)
+T5-1 PASS: fork-immediately-exec ~zero copy
+sh> cowpair
+T5-2 copies delta = 2 (expect 2)
+T5-2 PASS: pair-write exact 2 copies, data isolated
+sh> cowtest
+cowtest PASS: alternating writes
+cowtest PASS: multiple children, shared=0
+COW fault rejected pid=27 stval=0x0
+cowtest PASS: readonly write killed, kernel alive
+cowtest PASS: argv and invalid pointers
+[cow] pid=29 reached LAB5_COW_BUDGET=151, downgrade: continue copying
+cowtest PASS: budget downgrade continues
+cowtest PASS: all checks
+sh> bench
+RESULT avg_fork_wait = 3986
+RESULT concurrent_children = 8
+PASS: bench
+sh> badaccess
+COW fault rejected pid=140 stval=0x0
+TEST-3a PASS: wild write killed (status=-1)
+usertrap(): unexpected scause 0xd pid=141
+            sepc=0x48 stval=0x7000
+TEST-3b PASS: beyond-sbrk access killed (status=-1)
+sh> selftest3
+COW fault rejected pid=143 stval=0x2fc0
+SELFTEST-3a PASS: guard access killed (status=-1)
+AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB
+SELFTEST-3b PASS (cross-page write=128/128)
+sh> memcap
+TEST-4 PASS: OOM returned error after 2029 chunks; existing alloc intact; kernel alive
+sh> memcap
+TEST-4 PASS: OOM returned error after 2029 chunks; existing alloc intact; kernel alive
+sh> alt
+AAAAABBBBBBAAAAAABBBBBAAAAAABBBBBBAAAAABBBBBBAAAAAABBBBBBAAAAAABBBBBAAAAAABBBBBB
+alt done
+sh> stride_test
+RESULT stride_ratio = 75:213
+PASS: stride
+sh> 

@@ -1,8 +1,5 @@
-// lab2 proc.c —— 最小进程机制(够跑 sh / fork / exec / wait)。
-//
-// 无文件系统、无真实抢占调度: 进程只在阻塞(wait/read)或退出时让出 CPU,
-// 这是 lab2 允许的"假调度"; 时间片调度留到 lab4。
-// 页表(proc_pagetable)已提前建立, 见 vm.c 头注释。
+// 进程创建、回收和调度。用户态运行满时间片后让出 CPU，调度器选 pass 最小者。
+// sleep 用条件锁和进程锁交接，wait/exit 另用 wait_lock 保护父子关系。
 
 #include "types.h"
 #include "param.h"
@@ -96,7 +93,7 @@ allocpid(void)
   return pid;
 }
 
-// 从进程表找 UNUSED 槽位, 初始化内核侧资源, 返回带锁的进程。
+// 从进程表找一个空闲进程槽位，分配孩子的 trapframe、用户页表等资源
 static struct proc *
 allocproc(void)
 {
@@ -111,6 +108,7 @@ allocproc(void)
   return 0;
 
 found:
+  p->cow_copies = 0;
   p->pid = allocpid();
   p->state = USED;
 
@@ -144,7 +142,7 @@ found:
   return p;
 }
 
-// 释放进程及其附属页。须持 p->lock。
+// 回收 trapframe 和用户页表。内核栈按槽位常驻，留给下次使用。须持 p->lock。
 static void
 freeproc(struct proc *p)
 {
@@ -234,15 +232,15 @@ kfork(void)
   np->sz = p->sz;
 
   // 复制陷入现场, 子进程 a0 = 0(fork 返回 0)。
-  *(np->trapframe) = *(p->trapframe);
-  np->trapframe->a0 = 0;
+  *(np->trapframe) = *(p->trapframe);//复制用户寄存器现场，因此孩子将来能从父进程 fork 后的位置继续。
+  np->trapframe->a0 = 0;//函数返回值寄存器
 
   safestrcpy(np->name, p->name, sizeof(p->name));
 
   // lab4: 子进程继承父进程的调度参数。
   np->tickets = p->tickets;
   np->stride = p->stride;
-  np->pass = p->pass;
+  np->pass = p->pass;//避免所有新孩子都从 0 开始
 
   pid = np->pid;
 
@@ -345,12 +343,12 @@ kwait(uint64 addr)
   }
 }
 
-// 步长调度: 每轮在 RUNNABLE 中选 pass 最小者, 分派后 pass += stride。
+// 每轮选 pass 最小的就绪进程。这里按分派次数计费，短暂运行后休眠也算一片。
 void
 scheduler(void)
 {
-  struct proc *p;
-  struct cpu *c = mycpu();
+  struct proc *p;//保存本轮选中的进程
+  struct cpu *c = mycpu();//指向当前CPU的状态
 
   c->proc = 0;
   for (;;) {
@@ -366,7 +364,7 @@ scheduler(void)
           if (p)
             release(&p->lock);
           p = q;
-          continue;   // 保留 q 的锁, 跳过下方 release
+          continue;   // 保留候选锁，防止选中后状态又被改变
         }
       }
       release(&q->lock);
@@ -383,7 +381,8 @@ scheduler(void)
     c->proc = p;
     p->last_slice_ticks = 0;   // schedstat 规范: 分发时清零
     p->pass += p->stride;      // 步长调度: 每个时间片 pass 前进一个 stride
-    swtch(&c->context, &p->context);
+    // p->lock 跨过切栈；进程恢复后由 yield/sleep，首次运行由 forkret 释放。
+    swtch(&c->context, &p->context);//保存调度器上下文到 CPU 上的 c->context，恢复 p 的上下文到 CPU 上。
     c->proc = 0;
     release(&p->lock);
   }
@@ -398,15 +397,16 @@ sched(void)
 
   if (!holding(&p->lock))
     panic("sched p->lock");
-  if (mycpu()->noff != 1)
+  if (mycpu()->noff != 1)//只保留当前进程锁，不能还持有其他自旋锁就切走
     panic("sched locks");
   if (p->state == RUNNING)
     panic("sched RUNNING");
-  if (intr_get())
+  if (intr_get())//要求中断关闭，保证交接过程不会被本核中断打断。
     panic("sched interruptible");
 
   intena = mycpu()->intena;
-  swtch(&p->context, &mycpu()->context);
+  // 切走期间别的进程会改 CPU 的 intena，用当前栈上的副本记住本次状态。
+  swtch(&p->context, &mycpu()->context);//保存当前进程上下文到 p->context，恢复 CPU 上的调度器上下文。
   mycpu()->intena = intena;
 }
 
@@ -414,14 +414,14 @@ sched(void)
 void
 yield(void)
 {
-  struct proc *p = myproc();
+  struct proc *p = myproc();//找到当前 CPU 正在运行的进程
   acquire(&p->lock);
-  p->state = RUNNABLE;
+  p->state = RUNNABLE;//只是时间片用完了
   sched();
   release(&p->lock);
 }
 
-// 子进程首次被调度时从这进入: 首次 exec("sh"), 然后回用户态。
+// 每个新进程都从这里首次运行；只有系统首个进程需要 exec("sh")。
 void
 forkret(void)
 {
@@ -432,7 +432,7 @@ forkret(void)
 
   if (first) {
     first = 0;
-    p->trapframe->a0 = kexec("sh");//1.把sh程序装进用户页表
+    p->trapframe->a0 = kexec("sh", (char *[]){"sh", 0});
     if (p->trapframe->a0 < 0)
       panic("exec sh");
 
@@ -449,8 +449,7 @@ forkret(void)
 }
 
 // 原子地: 释放条件锁 lk 并睡在 chan 上, 醒来后重新获取 lk。
-// 关键锁序: 先 acquire(&p->lock) 再 release(lk), 使"改 SLEEPING + 让出 CPU"
-// 与"wakeup 扫描"互斥, 从而消除丢失唤醒窗口。
+// 关键锁序: 先 acquire(&p->lock) 再 release(lk), 使"改 SLEEPING + 让出 CPU"与"wakeup 扫描"互斥, 从而消除丢失唤醒窗口。
 void
 sleep(void *chan, struct spinlock *lk)
 {
@@ -478,6 +477,7 @@ wakeup(void *chan)
     if (p == myproc())
       continue;
     acquire(&p->lock);
+    // 唤醒只改为就绪，真正运行还要等 scheduler 选中；当前实现保留原 pass。
     if (p->state == SLEEPING && p->chan == chan)
       p->state = RUNNABLE;
     release(&p->lock);

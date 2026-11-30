@@ -81,6 +81,7 @@ argstr(int n, char *buf, int max)
 }
 
 // 各系统调用处理函数原型。
+extern uint64 sys_pmc(void);
 extern uint64 sys_fork(void);
 extern uint64 sys_exit(void);
 extern uint64 sys_wait(void);
@@ -97,6 +98,7 @@ extern uint64 sys_setickets(void);
 
 // 调用号 → 处理函数的分发表(表驱动; 未实现项留空, 由 default 返回 -1)。
 static uint64 (*syscalls[])(void) = {
+  [SYS_pmc] sys_pmc,
   [SYS_fork]   sys_fork,
   [SYS_exit]   sys_exit,
   [SYS_wait]   sys_wait,

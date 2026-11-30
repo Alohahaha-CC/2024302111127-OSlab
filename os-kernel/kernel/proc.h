@@ -10,8 +10,8 @@
 
 // 内核上下文: swtch.S 保存/恢复的 callee-saved 寄存器。
 struct context {
-  uint64 ra;
-  uint64 sp;
+  uint64 ra;//恢复位置
+  uint64 sp;//当前执行流的栈
 
   // callee-saved
   uint64 s0;
@@ -28,7 +28,7 @@ struct context {
   uint64 s11;
 };
 
-// 每 CPU 状态(lab2 单核, 实际只用 cpus[0])。
+// 每 CPU 状态。当前启动路径只启用 hart 0。
 struct cpu {
   struct proc *proc;      // 当前运行的进程(无则 0)
   struct context context; // 调度器上下文
@@ -81,11 +81,12 @@ struct trapframe {
 
 enum procstate { UNUSED, USED, SLEEPING, RUNNABLE, RUNNING, ZOMBIE };
 
-// 进程控制块(lab2 最小进程机制: 无文件系统、无真实调度)。
+// 进程控制块，保存进程资源、执行现场和步长调度参数。
 struct proc {
   struct spinlock lock;    // 保护本进程状态字段
 
   enum procstate state;    // 进程状态
+  uint64 cow_copies;
   int pid;                 // 进程号
   struct proc *parent;     // 父进程
   int killed;              // 被请求杀死
@@ -95,7 +96,7 @@ struct proc {
   uint64 sz;               // 用户内存大小(字节)
   pagetable_t pagetable;   // 用户页表(物理地址)
   struct trapframe *trapframe; // 陷入现场页(物理地址)
-  uint64 kstack;           // 内核栈顶(KSTACK 虚拟地址)
+  uint64 kstack;           // 内核栈页基址，栈顶为 kstack + PGSIZE
   struct context context;  // swtch 上下文
   void *chan;              // sleep 等待通道
 

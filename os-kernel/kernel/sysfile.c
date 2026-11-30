@@ -23,6 +23,7 @@ sys_read(void)
   if (fd != 0)
     return -1; // lab2 仅支持 stdin
 
+  if (n < 0 || uvm_check_range(myproc()->pagetable,p,n,PTE_W)<0) return -1;
   return consoleread(1, p, n);
 }
 
@@ -44,17 +45,26 @@ sys_write(void)
 }
 
 uint64
-sys_exec(void)
-{
-  char path[MAXPATH];
-  uint64 uargv;
-
-  argaddr(1, &uargv);
-  if (argstr(0, path, MAXPATH) < 0)
-    return -1;
-
-  // lab2 的内嵌程序均无参数, argv 允许忽略(lab5 再完整化)。
-  (void)uargv;
-
-  return kexec(path);
+sys_exec(void) {
+  char path[MAXPATH], *argv[MAXARG+1];
+  uint64 uargv, uarg;
+  struct proc *p=myproc();
+  argaddr(1,&uargv);
+  if(argstr(0,path,MAXPATH)<0) return -1;
+  char *buf=kalloc();
+  if(!buf) return -1;
+  uint64 used=0;
+  int result=-1;
+  for(int argc=0; argc<=MAXARG; argc++) {
+    if (uargv > MAXVA - (argc+1)*sizeof(uint64) ||
+        copyin(p->pagetable,p->sz,(char *)&uarg,uargv+argc*sizeof(uint64),sizeof(uarg))<0) break;
+    argv[argc]=0;
+    if(!uarg) { result=kexec(path,argv); break; }
+    if(argc==MAXARG || used>=PGSIZE ||
+       copyinstr(p->pagetable,p->sz,buf+used,uarg,PGSIZE-used)<0) break;
+    argv[argc]=buf+used;
+    used+=strlen(argv[argc])+1;
+  }
+  kfree(buf);
+  return result;
 }

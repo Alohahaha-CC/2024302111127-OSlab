@@ -1,0 +1,35 @@
+mkdir -p user-flat
+riscv64-unknown-elf-gcc -Wall -Werror -O -std=gnu99 -mcmodel=medany -ffreestanding -nostdlib -fno-common -ggdb -march=rv64gc -fno-stack-protector -fno-pie -I. -DSID=2024302111127 -Iuser -c user/ulib.c   -o user-flat/ulib.o
+riscv64-unknown-elf-gcc -Wall -Werror -O -std=gnu99 -mcmodel=medany -ffreestanding -nostdlib -fno-common -ggdb -march=rv64gc -fno-stack-protector -fno-pie -I. -DSID=2024302111127 -Iuser -c user/printf.c -o user-flat/printf.o
+riscv64-unknown-elf-gcc -Wall -Werror -O -std=gnu99 -mcmodel=medany -ffreestanding -nostdlib -fno-common -ggdb -march=rv64gc -fno-stack-protector -fno-pie -I. -DSID=2024302111127 -Iuser -c user/usys.S   -o user-flat/usys.o
+riscv64-unknown-elf-gcc -Wall -Werror -O -std=gnu99 -mcmodel=medany -ffreestanding -nostdlib -fno-common -ggdb -march=rv64gc -fno-stack-protector -fno-pie -I. -DSID=2024302111127 -Iuser -c user/common.c -o user-flat/common.o
+riscv64-unknown-elf-gcc -Wall -Werror -O -std=gnu99 -mcmodel=medany -ffreestanding -nostdlib -fno-common -ggdb -march=rv64gc -fno-stack-protector -fno-pie -I. -DSID=2024302111127 -Iuser -c user/cowtest.c            -o user-flat/cowtest.o
+riscv64-unknown-elf-ld -T user/user-data.ld -o user-flat/cowtest.elf \
+    user-flat/cowtest.o user-flat/ulib.o user-flat/printf.o user-flat/usys.o user-flat/common.o
+riscv64-unknown-elf-objcopy -O binary user-flat/cowtest.elf user-flat/cowtest.bin
+python3 tools/gen_userimg.py sh hi spin badecall bufstorm selftest badaccess memcap selftest3 bench lottery_test stride_test alt zerocopy cowpair echo cowtest > kernel/userimg.S.tmp
+mv kernel/userimg.S.tmp kernel/userimg.S
+riscv64-unknown-elf-gcc -Wall -Werror -O -std=gnu99 -mcmodel=medany -ffreestanding -nostdlib -fno-common -ggdb -march=rv64gc -fno-stack-protector -fno-pie -Ikernel -c -o kernel/userimg.o kernel/userimg.S
+riscv64-unknown-elf-ld -T kernel/kernel.ld -o kernel/kernel kernel/entry.o kernel/start.o kernel/console.o kernel/printf.o kernel/string.o kernel/spinlock.o kernel/kalloc.o kernel/vm.o kernel/proc.o kernel/trap.o kernel/syscall.o kernel/sysproc.o kernel/sysfile.o kernel/exec.o kernel/plic.o kernel/swtch.o kernel/kernelvec.o kernel/trampoline.o kernel/main.o kernel/userimg.o
+riscv64-unknown-elf-ld: warning: kernel/kernel has a LOAD segment with RWX permissions
+hi: PASS
+echo hi: PASS
+zerocopy: PASS
+cowpair: PASS
+cowtest: PASS
+bench: PASS
+RESULT avg_fork_wait = 3986
+RESULT concurrent_children = 8
+badaccess: PASS
+selftest3: PASS
+memcap: PASS
+memcap: PASS
+alt: PASS
+stride_test: PASS
+RESULT stride_ratio = 75:213
+boot ok
+EXPECT 'user program running': PASS
+EXPECT 'TEST-1 PASS': PASS
+EXPECT 'BUFSTORM': PASS
+log → /mnt/e/作业/大三作业/OSlab/docs/lab5验收日志/uart.log;EXPECT 失败 0 条
+UART regression: PASS

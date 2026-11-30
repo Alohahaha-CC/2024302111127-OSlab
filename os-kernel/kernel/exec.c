@@ -89,10 +89,10 @@ err:
   return -1;
 }
 
-// 装载 path 指向的内嵌程序到当前进程, 替换其用户内存。成功返回 0, 失败 -1
+// 装载内嵌程序及 argv，成功返回 argc，失败 -1。
 // (失败时保留原地址空间, 进程可继续运行)。
 int
-kexec(char *path)
+kexec(char *path, char **argv)
 {
   // 剥离尾部空白(gets 把 '\n'/'\r' 也读进命令名)。
   char name[MAXPATH];
@@ -138,6 +138,20 @@ kexec(char *path)
   if (loadseg(pt, stack_start, 0, 0, PGSIZE, PTE_R | PTE_W | PTE_U) < 0)
     goto bad;
 
+  uint64 sp=sz, ustack[MAXARG+1];
+  int argc=0;
+  for (; argv[argc]; argc++) {
+    if(argc>=MAXARG) goto bad;
+    uint64 len=strlen(argv[argc])+1;
+    if(len>sp-stack_start) goto bad;
+    sp=(sp-len)&~15ULL;
+    if(sp<stack_start || copyout(pt,sz,sp,argv[argc],len)<0) goto bad;
+    ustack[argc]=sp;
+  }
+  ustack[argc]=0;
+  sp=(sp-(argc+1)*sizeof(uint64))&~15ULL;
+  if(sp<stack_start || copyout(pt,sz,sp,(char *)ustack,(argc+1)*sizeof(uint64))<0) goto bad;
+
   // 提交新镜像, 释放旧地址空间。
   p->pagetable = pt;
   p->sz = sz;
@@ -149,10 +163,11 @@ kexec(char *path)
 
   // 伪造第一现场: epc = 程序入口(VA 0), sp = 用户栈顶。
   p->trapframe->epc = 0;
-  p->trapframe->sp = sz;
+  p->trapframe->sp = sp;
+  p->trapframe->a1 = sp;
 
   proc_freepagetable(old, oldsz);
-  return 0;
+  return argc;
 
 bad:
   proc_freepagetable(pt, sz);

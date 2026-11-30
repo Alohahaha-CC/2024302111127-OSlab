@@ -11,7 +11,7 @@ CFLAGS = -Wall -Werror -O -std=gnu99 -mcmodel=medany -ffreestanding \
 QEMU = qemu-system-riscv64
 
 OBJS = kernel/entry.o kernel/start.o kernel/console.o kernel/printf.o \
-       kernel/string.o kernel/spinlock.o kernel/vm.o kernel/proc.o \
+       kernel/string.o kernel/spinlock.o kernel/kalloc.o kernel/vm.o kernel/proc.o \
        kernel/trap.o kernel/syscall.o kernel/sysproc.o kernel/sysfile.o \
        kernel/exec.o kernel/plic.o kernel/swtch.o kernel/kernelvec.o \
        kernel/trampoline.o kernel/main.o kernel/userimg.o
@@ -29,6 +29,7 @@ kernel/kernel: $(OBJS) kernel/kernel.ld
 
 UPROGS = sh hi spin badecall bufstorm selftest badaccess memcap selftest3
 UPROGS += bench lottery_test stride_test alt
+UPROGS += zerocopy cowpair echo cowtest
 
 UFLAGS = -Wall -Werror -O -std=gnu99 -mcmodel=medany -ffreestanding \
          -nostdlib -fno-common -ggdb -march=rv64gc \
