@@ -14,6 +14,7 @@ plicinit(void)
 {
   // 设置各设备中断优先级非零(否则禁用)。
   *(uint32 *)(PLIC + UART0_IRQ * 4) = 1;
+  *(uint32 *)(PLIC + VIRTIO0_IRQ * 4) = 1;
 }
 
 void
@@ -22,7 +23,7 @@ plicinithart(void)
   int hart = cpuid();
 
   // 为本 hart 的 S 态使能 UART 中断。
-  *(uint32 *)PLIC_SENABLE(hart) = (1 << UART0_IRQ);
+  *(uint32 *)PLIC_SENABLE(hart) = (1 << UART0_IRQ) | (1 << VIRTIO0_IRQ);
 
   // S 态优先级阈值设 0(全部接受)。
   *(uint32 *)PLIC_SPRIORITY(hart) = 0;

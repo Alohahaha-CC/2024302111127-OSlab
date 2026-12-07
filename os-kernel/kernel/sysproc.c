@@ -24,7 +24,7 @@ sys_getpid(void)
 }
 
 uint64
-sys_fork(void)
+sys_fork(void)//系统调用分发来调用
 {
   return kfork();
 }

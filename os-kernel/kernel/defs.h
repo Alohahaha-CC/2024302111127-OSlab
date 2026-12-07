@@ -122,3 +122,15 @@ uint64 kfree_count(void);
 uint64 kcow_copy_count(void);
 void kcow_record(void);
 void kref_selftest(void);
+
+struct buf; struct file; struct inode; struct stat; struct superblock; struct sleeplock;
+void bio_selftest(void); void log_selftest(void);
+void binit(void); struct buf *bread(uint,uint); void bwrite(struct buf *); void brelse(struct buf *); void bpin(struct buf *); void bunpin(struct buf *);
+void initsleeplock(struct sleeplock *,char *); void acquiresleep(struct sleeplock *); void releasesleep(struct sleeplock *); int holdingsleep(struct sleeplock *);
+void virtio_disk_init(void); void virtio_disk_intr(void); void virtio_disk_rw(struct buf *,int);
+void initlog(int,struct superblock *); void begin_op(void); void end_op(void); void log_write(struct buf *);
+int crash_should_fire(int); void crash_at(int);
+void fsinit(int); void iinit(void); struct inode *ialloc(uint,short); struct inode *idup(struct inode *); void ilock(struct inode *); void iunlock(struct inode *); void iput(struct inode *); void iunlockput(struct inode *); void iupdate(struct inode *); void itrunc(struct inode *); void stati(struct inode *,struct stat *);
+int readi(struct inode *,int,uint64,uint,uint); int writei(struct inode *,int,uint64,uint,uint);
+int namecmp(const char *,const char *); struct inode *dirlookup(struct inode *,char *,uint *); int dirlink(struct inode *,char *,uint); struct inode *namei(char *); struct inode *nameiparent(char *,char *);
+void fileinit(void); struct file *filealloc(void); struct file *filedup(struct file *); void fileclose(struct file *); int filestat(struct file *,uint64); int fileread(struct file *,uint64,int); int filewrite(struct file *,uint64,int);

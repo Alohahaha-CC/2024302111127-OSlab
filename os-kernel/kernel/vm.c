@@ -55,6 +55,8 @@ kvmmake(void)
   memset(kpgtbl, 0, PGSIZE);
 
   // UART0 寄存器(必需)
+  kvmmap(kpgtbl, VIRTIO0, VIRTIO0, PGSIZE, PTE_R | PTE_W);
+  kvmmap(kpgtbl, 0x100000, 0x100000, PGSIZE, PTE_R | PTE_W);
   kvmmap(kpgtbl, UART0, UART0, PGSIZE, PTE_R | PTE_W);
 
   // PLIC(必需, 一并覆盖到 0x10000000)
@@ -309,7 +311,7 @@ uvmcopy(pagetable_t old, pagetable_t new, uint64 sz)
   uint64 pa, i;
   uint flags;
   for (i = 0; i < sz; i += PGSIZE) {
-    // guard page 等未映射空洞: 跳过(子进程同样保持该空洞)。
+    // guard page 等未映射空洞: 跳过(s)。
     if ((pte = walk(old, i, 0)) == 0)
       continue;
     if ((*pte & PTE_V) == 0)
@@ -489,11 +491,17 @@ int cow_alloc(pagetable_t pt, uint64 va) {
   if (va >= MAXVA) return -1;
   acquire(&cow_lock);
   pte_t *pte=walk(pt, PGROUNDDOWN(va), 0);
+
+  //检查地址范围、页表项是否存在、映射是否有效，以及是否允许用户访问。对于不可写页面，还必须检查 COW 标记。这样才能区分正常的写时复制与非法写入
   if (!pte || !(*pte & PTE_V) || !(*pte & PTE_U)) goto badcow;
   if (*pte & PTE_W) { release(&cow_lock); return 0; }
   if (!(*pte & PTE_COW)) goto badcow;
+
   uint64 pa=PTE2PA(*pte);
   uint64 flags=(PTE_FLAGS(*pte) & ~(PTE_COW | PTE_RSW1)) | PTE_W;
+  //分两种情况：引用计数等于1和大于一
+  //引用计数等于 1，说明这页已经只剩当前进程使用，直接恢复写权限、清除 COW 标记，不分配新页，也不复制。
+  //引用计数大于 1，说明还有其他进程共享。先分配一个新物理页，复制旧页的全部内容，再把当前进程的 PTE 改为指向新页并允许写入，最后减少旧页的引用计数。
   if (kref_get(pa)==1) *pte=PA2PTE(pa)|flags;
   else {
     char *mem=kalloc();

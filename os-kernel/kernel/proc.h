@@ -83,6 +83,8 @@ enum procstate { UNUSED, USED, SLEEPING, RUNNABLE, RUNNING, ZOMBIE };
 
 // 进程控制块，保存进程资源、执行现场和步长调度参数。
 struct proc {
+  struct file *ofile[NOFILE];
+  struct inode *cwd;
   struct spinlock lock;    // 保护本进程状态字段
 
   enum procstate state;    // 进程状态

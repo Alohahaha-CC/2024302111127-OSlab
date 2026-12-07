@@ -171,7 +171,9 @@ devintr(void)
     // S 态外部中断(经 PLIC)。
     int irq = plic_claim();
 
-    if (irq == UART0_IRQ) {
+    if (irq == VIRTIO0_IRQ) {
+      virtio_disk_intr();
+    } else if (irq == UART0_IRQ) {
       uartintr();
     } else if (irq) {
       printf("unexpected interrupt irq=%d\n", irq);

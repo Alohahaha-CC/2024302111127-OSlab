@@ -8,6 +8,7 @@
 #include "spinlock.h"
 #include "proc.h"
 #include "defs.h"
+#include "file.h"
 
 struct cpu cpus[NCPU];
 
@@ -230,6 +231,8 @@ kfork(void)
     return -1;
   }
   np->sz = p->sz;
+  for(int i=0;i<NOFILE;i++) if(p->ofile[i]) np->ofile[i]=filedup(p->ofile[i]);
+  np->cwd=idup(p->cwd);
 
   // 复制陷入现场, 子进程 a0 = 0(fork 返回 0)。
   *(np->trapframe) = *(p->trapframe);//复制用户寄存器现场，因此孩子将来能从父进程 fork 后的位置继续。
@@ -280,6 +283,8 @@ kexit(int status)
   if (p == initproc)
     panic("init exiting");
 
+  for(int i=0;i<NOFILE;i++) if(p->ofile[i]) { fileclose(p->ofile[i]); p->ofile[i]=0; }
+  begin_op(); iput(p->cwd); end_op(); p->cwd=0;
   acquire(&wait_lock);
 
   reparent(p);
@@ -432,6 +437,17 @@ forkret(void)
 
   if (first) {
     first = 0;
+    intr_on();
+    fsinit(ROOTDEV);
+#ifdef LAB6_SELFTEST
+    bio_selftest(); log_selftest();
+#endif
+    p->cwd=namei("/");
+    p->ofile[0]=filealloc(); p->ofile[1]=filealloc();
+    if(!p->ofile[0] || !p->ofile[1]) panic("console files");
+    p->ofile[0]->type=FD_DEVICE; p->ofile[0]->major=CONSOLE; p->ofile[0]->readable=1;
+    p->ofile[1]->type=FD_DEVICE; p->ofile[1]->major=CONSOLE; p->ofile[1]->writable=1;
+    p->ofile[2]=filedup(p->ofile[1]);
     p->trapframe->a0 = kexec("sh", (char *[]){"sh", 0});
     if (p->trapframe->a0 < 0)
       panic("exec sh");

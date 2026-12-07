@@ -14,7 +14,7 @@ OBJS = kernel/entry.o kernel/start.o kernel/console.o kernel/printf.o \
        kernel/string.o kernel/spinlock.o kernel/kalloc.o kernel/vm.o kernel/proc.o \
        kernel/trap.o kernel/syscall.o kernel/sysproc.o kernel/sysfile.o \
        kernel/exec.o kernel/plic.o kernel/swtch.o kernel/kernelvec.o \
-       kernel/trampoline.o kernel/main.o kernel/userimg.o
+       kernel/trampoline.o kernel/main.o kernel/bio.o kernel/log.o kernel/fs.o kernel/file.o kernel/sleeplock.o kernel/virtio_disk.o kernel/crash.o
 
 kernel/kernel: $(OBJS) kernel/kernel.ld
 	$(LD) -T kernel/kernel.ld -o $@ $(OBJS)
@@ -30,6 +30,7 @@ kernel/kernel: $(OBJS) kernel/kernel.ld
 UPROGS = sh hi spin badecall bufstorm selftest badaccess memcap selftest3
 UPROGS += bench lottery_test stride_test alt
 UPROGS += zerocopy cowpair echo cowtest
+UPROGS += fsstress cat crashtest fstest
 
 UFLAGS = -Wall -Werror -O -std=gnu99 -mcmodel=medany -ffreestanding \
          -nostdlib -fno-common -ggdb -march=rv64gc \
@@ -70,3 +71,35 @@ clean:
 
 clean-extra:
 	rm -rf user-flat kernel/userimg.S user/usys.S
+
+HOSTCC ?= cc
+
+QEMUOPTS_FS = -global virtio-mmio.force-legacy=false \
+              -drive file=fs.img,if=none,format=raw,id=x0 \
+              -device virtio-blk-device,drive=x0,bus=virtio-mmio-bus.0
+QEMU += $(QEMUOPTS_FS)
+
+# 保留中间产物 user-flat/%.bin，防止先执行 make fs.img 时被 GNU Make 自动清理
+.PRECIOUS: user-flat/%.bin
+
+# 从 user-flat/%.elf 剥离调试段生成精简 ELF 可执行文件 user/_%（匹配 mkfs 的 "user/_name" 规则）
+user/_%: user-flat/%.bin
+	$(OBJCOPY) -S user-flat/$*.elf $@
+
+mkfs/mkfs: mkfs/mkfs.c kernel/fs.h kernel/param.h kernel/types.h kernel/stat.h kernel/course_sid.h
+	mkdir -p mkfs
+	$(HOSTCC) -Wall -Werror -I. -o mkfs/mkfs mkfs/mkfs.c
+
+fs.img: mkfs/mkfs $(patsubst %,user/_%,$(UPROGS))
+	./mkfs/mkfs fs.img $(patsubst %,user/_%,$(UPROGS))
+
+fsimg: fs.img
+
+qemu: fs.img
+
+ifeq ($(SELFTEST),1)
+CFLAGS += -DLAB6_SELFTEST
+endif
+
+.PHONY: kernel fsimg
+kernel: kernel/kernel

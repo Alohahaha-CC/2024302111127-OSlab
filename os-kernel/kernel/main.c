@@ -54,6 +54,7 @@ main()
   plicinithart();  // 使能 UART 中断
 
   // ---- 首个用户进程(sh), 然后交给调度器 ----
+  binit(); iinit(); fileinit(); virtio_disk_init();
   userinit();
   scheduler(); // 永不返回
 }

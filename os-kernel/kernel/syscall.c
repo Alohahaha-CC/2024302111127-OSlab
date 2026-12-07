@@ -97,7 +97,27 @@ extern uint64 sys_time_rdtime(void);
 extern uint64 sys_setickets(void);
 
 // 调用号 → 处理函数的分发表(表驱动; 未实现项留空, 由 default 返回 -1)。
+extern uint64 sys_open(void);
+extern uint64 sys_close(void);
+extern uint64 sys_fstat(void);
+extern uint64 sys_dup(void);
+extern uint64 sys_link(void);
+extern uint64 sys_unlink(void);
+extern uint64 sys_mkdir(void);
+extern uint64 sys_chdir(void);
+extern uint64 sys_mknod(void);
+extern uint64 sys_crash_at(void);
 static uint64 (*syscalls[])(void) = {
+  [SYS_open] sys_open,
+  [SYS_close] sys_close,
+  [SYS_fstat] sys_fstat,
+  [SYS_dup] sys_dup,
+  [SYS_link] sys_link,
+  [SYS_unlink] sys_unlink,
+  [SYS_mkdir] sys_mkdir,
+  [SYS_chdir] sys_chdir,
+  [SYS_mknod] sys_mknod,
+  [SYS_crash_at] sys_crash_at,
   [SYS_pmc] sys_pmc,
   [SYS_fork]   sys_fork,
   [SYS_exit]   sys_exit,
