@@ -131,6 +131,7 @@ kfree(void *pa)
   acquire(&kmem_lock);
   uint64 idx = BIT_INDEX(pa);
   uint16 *ref = &refcnt[REF_INDEX(pa)];
+  //什么时候可以真正释放共享页
   if (*ref == 0) panic("kfree: refcnt underflow");
   if (*ref == 2) shared_pages--;
   if (--*ref != 0) { release(&kmem_lock); return; }

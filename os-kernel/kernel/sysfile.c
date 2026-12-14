@@ -1,11 +1,4 @@
-// sysfile.c —— 文件描述符与目录系统调用脚手架（lab6 阶段四）
-//
-// 本文件已预置 fd 分配与基础包装（argfd/fdalloc/sys_dup/sys_read/sys_write/sys_close/
-// sys_fstat/isdirempty/create/sys_mkdir/sys_mknod/sys_chdir）。
-// 请重点完成以下 3 个核心系统调用（检索 TODO(lab6-stage4)），并在 proc.c 中实现 ELF kexec：
-//   1. sys_open()   ：事务边界控制、O_CREATE 分支与普通打开分支、分配 struct file 与 fd、处理 O_TRUNC；
-//   2. sys_link()   ：在单笔事务内递增目标 inode 的 nlink 并在新父目录写入目录项（失败时回滚 nlink）；
-//   3. sys_unlink() ：禁止删除 "." 与 ".." 及非空目录，清空父目录项并递减目标 nlink。
+// 文件描述符和目录相关的系统调用。
 #include "types.h"
 #include "riscv.h"
 #include "defs.h"
@@ -185,6 +178,7 @@ sys_link(void)
   if(argstr(0,old,MAXPATH)<0 || argstr(1,new,MAXPATH)<0) return -1;
   begin_op(); if(!(ip=namei(old))) {end_op();return -1;}
   ilock(ip); if(ip->type==T_DIR) {iunlockput(ip);end_op();return -1;}
+  // 先保住目标 inode，再去锁新父目录；新目录项创建失败时要把 nlink 减回去。
   ip->nlink++;iupdate(ip);iunlock(ip);
   if((dp=nameiparent(new,name))) {
     ilock(dp); int ok=dp->dev==ip->dev && dirlink(dp,name,ip->inum)==0;
@@ -203,6 +197,7 @@ sys_unlink(void)
   if(!(ip=dirlookup(dp,name,&off))) goto bad;
   ilock(ip);
   if(ip->type==T_DIR && !isdirempty(ip)) {iunlockput(ip);goto bad;}
+  // unlink 先移除名字，再减少链接数；文件是否能回收交给 iput 判断。
   memset(&de,0,sizeof(de));
   if(writei(dp,0,(uint64)&de,off,sizeof(de))!=sizeof(de)) panic("unlink write");
   if(ip->type==T_DIR) {dp->nlink--;iupdate(dp);}
@@ -225,6 +220,7 @@ sys_open(void)
   f->type=ip->type==T_DEVICE?FD_DEVICE:FD_INODE; f->major=ip->major; f->ip=ip; f->off=0;
   f->readable=!(mode&O_WRONLY); f->writable=(mode&O_WRONLY)||(mode&O_RDWR);
   if((mode&O_TRUNC) && ip->type==T_FILE) itrunc(ip);
+  // 打开成功只解锁，inode 引用交给文件表持有，不能在这里 iput。
   iunlock(ip);end_op();return fd;
  bad: iunlockput(ip);end_op();return -1;
 }

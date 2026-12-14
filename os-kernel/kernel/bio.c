@@ -20,27 +20,30 @@ void binit(void) {
 
 static struct buf *bget(uint dev, uint blockno) {
   acquire(&bcache.lock);
+  // 淘汰要释放全局锁去写盘；这段时间暂停查找，避免同一块出现两个缓存副本。
   while(bcache.evicting) sleep(&bcache,&bcache.lock);
   struct buf *victim=0;
   for(int i=0;i<LAB6_BUF_SLOTS;i++) {
     struct buf *b=&bcache.buf[i];
     if(b->dev==dev && b->blockno==blockno) {
+      // 先增加引用再放锁，保证等待块锁时，槽位不会被别人拿去复用。
       b->refcnt++; b->frequency++; b->stamp=++bcache.clock;
       release(&bcache.lock); acquiresleep(&b->lock); return b;
     }
+    // 只淘汰无人使用、也未被日志固定的块。LFU 先比较频次，同频再比较时间。
     if(b->refcnt==0 && (!victim || !b->valid ||
        (victim->valid && (b->frequency<victim->frequency ||
         (b->frequency==victim->frequency && b->stamp<victim->stamp))))) victim=b;
   }
   if(!victim) panic("bget: no buffers");
-  // Reserve the old identity while flushing: competing lookups wait on its lock.
+  // 先占住旧槽位，写回期间保留旧块号，写完后才能换成新块号。
   victim->refcnt=1;
   bcache.evicting=1;
   release(&bcache.lock);
   acquiresleep(&victim->lock);
   if(victim->dirty) { virtio_disk_rw(victim,1); victim->dirty=0; }
   acquire(&bcache.lock);
-  // Dirty buffers outside WAL are only used by the single-process boot selftest.
+  // 正常文件写入由 WAL 固定到提交结束；可淘汰的脏块只在缓存自测中构造。
   if(victim->refcnt!=1) panic("bget: dirty eviction raced");
   victim->dev=dev; victim->blockno=blockno; victim->valid=0;
   victim->frequency=1; victim->stamp=++bcache.clock;
@@ -59,6 +62,7 @@ void bwrite(struct buf *b) {
 }
 void brelse(struct buf *b) {
   if(!holdingsleep(&b->lock)) panic("brelse");
+  // 放开数据锁不等于允许淘汰：日志的固定引用要等 bunpin 才会撤掉。
   releasesleep(&b->lock);
   acquire(&bcache.lock); b->refcnt--; release(&bcache.lock);
 }

@@ -433,16 +433,19 @@ forkret(void)
   static int first = 1;
   struct proc *p = myproc();
 
-  release(&p->lock);
+  release(&p->lock);//释放进程锁
 
   if (first) {
-    first = 0;
+    first = 0;//保证挂载只执行一次
     intr_on();
-    fsinit(ROOTDEV);
+    // 读超级块和恢复日志都要等磁盘中断，必须有当前进程并且已经开中断。
+    fsinit(ROOTDEV);//调用readsb()
+
 #ifdef LAB6_SELFTEST
     bio_selftest(); log_selftest();
 #endif
-    p->cwd=namei("/");
+//为 ofile[0]、ofile[1]、ofile[2] 绑定控制台，分别供标准输入、标准输出和标准错误使用。
+    p->cwd=namei("/");//当前工作目录为根目录
     p->ofile[0]=filealloc(); p->ofile[1]=filealloc();
     if(!p->ofile[0] || !p->ofile[1]) panic("console files");
     p->ofile[0]->type=FD_DEVICE; p->ofile[0]->major=CONSOLE; p->ofile[0]->readable=1;

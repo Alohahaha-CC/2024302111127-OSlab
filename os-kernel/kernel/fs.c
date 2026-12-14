@@ -1,13 +1,4 @@
-// fs.c —— 文件系统核心实现脚手架（lab6 阶段四）
-//
-// 本文件已预置超级块读取（readsb/fsinit）、空闲块位图扫描（balloc/bfree）、
-// 内存 inode 表基础维护（iinit/ialloc/iupdate/iget/idup/ilock/iunlock/readi/writei）及路径分词（skipelem）。
-// 请重点完成以下 5 处核心机制（检索 TODO(lab6-stage4)）：
-//   1. bmap()      ：直接块（0..11）与一级间接块（12..267）映射及按需分配；
-//   2. itrunc()    ：释放文件的全部直接块、一级间接块内数据块及间接块自身；
-//   3. iput()      ：当 ref == 1 && valid && nlink == 0 时截断并回收磁盘 dinode；
-//   4. dirlookup() 与 dirlink()：目录项遍历查找与新目录项写入；
-//   5. namex()     ：逐级路径解析（兼容 namei 与 nameiparent）。
+// inode、块分配和目录路径解析。
 #include "types.h"
 #include "riscv.h"
 #include "defs.h"
@@ -212,7 +203,9 @@ void
 iput(struct inode *ip)
 {
   acquire(&itable.lock);
+  // nlink 是目录中的名字数，ref 是内存引用数；名字删光且最后一个引用退出才回收。
   if(ip->ref==1 && ip->valid && ip->nlink==0) {
+    // 此时没有其他使用者会持有 inode 锁，取得它后放开表锁再执行磁盘操作。
     acquiresleep(&ip->lock); release(&itable.lock);
     itrunc(ip); ip->type=0; iupdate(ip); ip->valid=0;
     releasesleep(&ip->lock); acquire(&itable.lock);
@@ -230,11 +223,13 @@ iunlockput(struct inode *ip)
 static uint
 bmap(struct inode *ip, uint bn)
 {
+  // 前 12 块直接存数据块号；第 13 个地址存的是间接索引块的块号。
   if(bn<NDIRECT) { if(!ip->addrs[bn]) ip->addrs[bn]=balloc(ip->dev); return ip->addrs[bn]; }
   bn-=NDIRECT;
   if(bn>=NINDIRECT) panic("bmap range");
   if(!ip->addrs[NDIRECT] && !(ip->addrs[NDIRECT]=balloc(ip->dev))) return 0;
   struct buf *b=bread(ip->dev,ip->addrs[NDIRECT]); uint *a=(uint *)b->data;
+  // 索引块里的地址变了也要记日志，否则断电后会丢掉新数据块的入口。
   if(!a[bn]) { a[bn]=balloc(ip->dev); log_write(b); }
   uint addr=a[bn]; brelse(b); return addr;
 }
@@ -246,6 +241,7 @@ itrunc(struct inode *ip)
   if(ip->addrs[NDIRECT]) {
     struct buf *b=bread(ip->dev,ip->addrs[NDIRECT]); uint *a=(uint *)b->data;
     for(int i=0;i<NINDIRECT;i++) if(a[i]) bfree(ip->dev,a[i]);
+    // 先释放索引指向的数据块，最后释放索引块自身。
     brelse(b); bfree(ip->dev,ip->addrs[NDIRECT]); ip->addrs[NDIRECT]=0;
   }
   ip->size=0; iupdate(ip);
@@ -262,7 +258,7 @@ stati(struct inode *ip, struct stat *st)
 }
 
 int
-readi(struct inode *ip, int user_dst, uint64 dst, uint off, uint n)
+readi(struct inode *ip, int user_dst, uint64 dst, uint off, uint n)//int user_dst, uint64 dst可优化
 {
   uint tot, m;
   struct buf *bp;
@@ -394,10 +390,12 @@ skipelem(char *path, char *name)
 static struct inode *
 namex(char *path, int nameiparent, char *name)
 {
+  // 绝对路径从根开始，相对路径从 cwd 开始；每次查一个名字，再换到下一级 inode。
   struct inode *ip=(*path=='/' || !myproc()->cwd)?iget(ROOTDEV,ROOTINO):idup(myproc()->cwd);
   while((path=skipelem(path,name))) {
     ilock(ip);
     if(ip->type!=T_DIR) { iunlockput(ip); return 0; }
+    // 创建或删除时要操作父目录，所以到最后一个名字前就返回，名字留给调用者。
     if(nameiparent && !*path) { iunlock(ip); return ip; }
     struct inode *next=dirlookup(ip,name,0); iunlockput(ip);
     if(!next) return 0;

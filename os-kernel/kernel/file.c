@@ -1,8 +1,4 @@
-// file.c —— 系统打开文件表管理与文件读写分发（lab6 阶段四支撑脚手架）
-//
-// 说明：本文件封装全局打开文件表 ftable[NFILE] 与 CONSOLE 设备读写转接。
-// 其中 filewrite() 已内置与个性化参数 LAB6_BUF_SLOTS（8..16）及 LAB6_LOG_BLOCKS（24..39）
-// 协同的分块写入逻辑，确保单笔子事务固定的脏块数不超过 LOG_PIN_CAP。
+// 打开文件表及设备、普通文件的读写分发。
 #include "types.h"
 #include "riscv.h"
 #include "defs.h"
@@ -96,6 +92,7 @@ fileclose(struct file *f)
   release(&ftable.lock);
 
   if (ff.type == FD_INODE || (ff.type == FD_DEVICE && ff.ip != 0)) {
+    // 最后一次 close 可能触发已删除文件的块回收，iput 也必须放在事务里。
     begin_op();
     iput(ff.ip);
     end_op();
@@ -161,6 +158,7 @@ filewrite(struct file *f, uint64 addr, int n)
     ret = devsw[f->major].write(1, addr, n);
   } else if (f->type == FD_INODE) {
     int max = ((OP_MAX_BLOCKS - 1 - 1 - 2) / 2) * BSIZE;
+    // 当前预算为 10 块，一次最多写 3KB，给位图、inode 和间接索引留出余量。
     int i = 0;
     while (i < n) {
       int n1 = n - i;
@@ -168,6 +166,7 @@ filewrite(struct file *f, uint64 addr, int n)
         if (n1 > max)
           n1 = max;
       } else {
+        // 小缓存下公式可能算出 0；按块边界切分，保证每轮都能前进。
         int rem = BSIZE - (f->off % BSIZE);
         if (n1 > rem)
           n1 = rem;
